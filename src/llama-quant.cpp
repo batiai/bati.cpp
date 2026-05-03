@@ -411,6 +411,14 @@ static ggml_type tensor_type_fallback(quantize_state_impl & qs, const ggml_tenso
 static ggml_type llama_tensor_get_type_impl(quantize_state_impl & qs, ggml_type new_type, const ggml_tensor * tensor, llama_ftype ftype, tensor_category category) {
     const std::string name = ggml_get_name(tensor);
 
+    // BatiAI patch (bati.cpp): integer routing tensors (e.g. V4-Flash `tid2eid`)
+    // must keep their original type. Returning cur_type early ensures both
+    // `quantize=false` (set in main loop) and the precomputed metadata size
+    // line up. Without this the GGUF size assertion fails after pass-through.
+    if (tensor->type == GGML_TYPE_I32 || tensor->type == GGML_TYPE_I16 || tensor->type == GGML_TYPE_I8) {
+        return tensor->type;
+    }
+
     // TODO: avoid hardcoded tensor names - use the TN_* constants
     const llm_arch arch = qs.model.arch;
 
