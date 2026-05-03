@@ -20,6 +20,13 @@ from typing import TYPE_CHECKING, Any, Callable, ContextManager, Iterable, Itera
 from itertools import chain
 from transformers import AutoConfig
 
+# BatiAI patch: transformers 5.5+ 호환 (PreTrainedConfig 가 dataclass 라
+# config.json 에 있는 max_position_embeddings 가 attr 로 안 박힘 → rope_utils 가 깨짐)
+# Fallback class attribute 로 우회.
+import transformers.configuration_utils as _bati_config_utils
+if not hasattr(_bati_config_utils.PreTrainedConfig, 'max_position_embeddings'):
+    _bati_config_utils.PreTrainedConfig.max_position_embeddings = 65536
+
 import math
 import numpy as np
 import torch
