@@ -1142,6 +1142,13 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         // in then there's nothing to do.
         bool quantize = cur_type != new_type;
 
+        // BatiAI patch (bati.cpp): integer tensors (e.g. V4-Flash `tid2eid` expert
+        // routing index, i32) cannot be dequantized/requantized. Pass them through
+        // unchanged. Without this guard the K-quant path aborts on V4-class models.
+        if (cur_type == GGML_TYPE_I32 || cur_type == GGML_TYPE_I16 || cur_type == GGML_TYPE_I8) {
+            quantize = false;
+        }
+
         void * new_data;
         size_t new_size;
 
