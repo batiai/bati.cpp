@@ -24,8 +24,11 @@ from transformers import AutoConfig
 # config.json 에 있는 max_position_embeddings 가 attr 로 안 박힘 → rope_utils 가 깨짐)
 # Fallback class attribute 로 우회.
 import transformers.configuration_utils as _bati_config_utils
-if not hasattr(_bati_config_utils.PreTrainedConfig, 'max_position_embeddings'):
-    _bati_config_utils.PreTrainedConfig.max_position_embeddings = 65536
+# transformers 5.x = PreTrainedConfig(dataclass) / 4.x = PretrainedConfig(이미 보유).
+# 양쪽 호환: 존재하는 클래스만 패치(4.x 는 패치 불필요).
+_bati_cfg_cls = getattr(_bati_config_utils, 'PreTrainedConfig', None)
+if _bati_cfg_cls is not None and not hasattr(_bati_cfg_cls, 'max_position_embeddings'):
+    _bati_cfg_cls.max_position_embeddings = 65536
 
 import math
 import numpy as np
