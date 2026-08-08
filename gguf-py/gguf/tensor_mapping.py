@@ -112,6 +112,15 @@ class TensorNameMap:
             "model.norm",                              # cogvlm
         ),
 
+        # Kimi K3: final attention-residual aggregation (non-block)
+        MODEL_TENSOR.OUTPUT_ATTN_RES_NORM: (
+            "model.output_attn_res_norm",                                  # kimi k3
+        ),
+
+        MODEL_TENSOR.OUTPUT_ATTN_RES_PROJ: (
+            "model.output_attn_res_proj",                                  # kimi k3
+        ),
+
         # Rope frequencies
         MODEL_TENSOR.ROPE_FREQS: (
             "rope.freqs",  # llama-pth
@@ -588,10 +597,29 @@ class TensorNameMap:
 
         MODEL_TENSOR.MOE_LATENT_DOWN: (
             "backbone.layers.{bid}.mixer.fc1_latent_proj",                 # nemotron 3 super
+            "model.layers.{bid}.block_sparse_moe.routed_expert_down_proj", # kimi k3
         ),
 
         MODEL_TENSOR.MOE_LATENT_UP: (
             "backbone.layers.{bid}.mixer.fc2_latent_proj",                 # nemotron 3 super
+            "model.layers.{bid}.block_sparse_moe.routed_expert_up_proj",   # kimi k3
+        ),
+
+        # Kimi K3: attention residuals (layer-wise pseudo-query over preceding blocks)
+        MODEL_TENSOR.ATTN_RES_NORM: (
+            "model.layers.{bid}.self_attention_res_norm",                  # kimi k3
+        ),
+
+        MODEL_TENSOR.ATTN_RES_PROJ: (
+            "model.layers.{bid}.self_attention_res_proj",                  # kimi k3
+        ),
+
+        MODEL_TENSOR.FFN_RES_NORM: (
+            "model.layers.{bid}.mlp_res_norm",                             # kimi k3
+        ),
+
+        MODEL_TENSOR.FFN_RES_PROJ: (
+            "model.layers.{bid}.mlp_res_proj",                             # kimi k3
         ),
 
         # Feed-forward down
