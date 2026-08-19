@@ -582,6 +582,7 @@ class MODEL_TENSOR(IntEnum):
     OUTPUT_ATTN_RES_PROJ = auto() # kimi k3
     MOE_LATENT_DOWN      = auto() # nemotron 3 super
     MOE_LATENT_UP        = auto() # nemotron 3 super
+    MOE_LATENT_NORM      = auto() # kimi k3 (latent_moe_use_norm)
     ATTN_Q_NORM          = auto()
     ATTN_K_NORM          = auto()
     LAYER_OUT_NORM       = auto()
@@ -1098,6 +1099,7 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
     MODEL_TENSOR.OUTPUT_ATTN_RES_PROJ:      "output_attn_res_proj",           # kimi k3
     MODEL_TENSOR.MOE_LATENT_DOWN:           "blk.{bid}.ffn_latent_down",      # nemotron 3 super
     MODEL_TENSOR.MOE_LATENT_UP:             "blk.{bid}.ffn_latent_up",        # nemotron 3 super
+    MODEL_TENSOR.MOE_LATENT_NORM:           "blk.{bid}.ffn_latent_norm",      # kimi k3
     MODEL_TENSOR.LAYER_OUT_NORM:            "blk.{bid}.layer_output_norm",
     MODEL_TENSOR.LAYER_OUT_SCALE:           "blk.{bid}.layer_output_scale",
     MODEL_TENSOR.PER_LAYER_TOKEN_EMBD:      "per_layer_token_embd",           # gemma3n
@@ -4055,6 +4057,7 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
         MODEL_TENSOR.OUTPUT_ATTN_RES_PROJ,
         MODEL_TENSOR.MOE_LATENT_DOWN,    # k3: LatentMoE W↓
         MODEL_TENSOR.MOE_LATENT_UP,      # k3: LatentMoE W↑
+        MODEL_TENSOR.MOE_LATENT_NORM,    # k3: LatentMoE RMSNorm (latent_moe_use_norm=true)
         MODEL_TENSOR.FFN_DOWN_SHEXP,
         MODEL_TENSOR.FFN_UP_SHEXP,
     ],

@@ -605,6 +605,10 @@ class TensorNameMap:
             "model.layers.{bid}.block_sparse_moe.routed_expert_up_proj",   # kimi k3
         ),
 
+        MODEL_TENSOR.MOE_LATENT_NORM: (
+            "model.layers.{bid}.block_sparse_moe.routed_expert_norm",       # kimi k3
+        ),
+
         # Kimi K3: attention residuals (layer-wise pseudo-query over preceding blocks)
         MODEL_TENSOR.ATTN_RES_NORM: (
             "model.layers.{bid}.self_attention_res_norm",                  # kimi k3
