@@ -1045,6 +1045,24 @@ class GGUFWriter:
     def add_kda_head_dim(self, value: int) -> None:
         self.add_uint32(Keys.KDA.HEAD_DIM.format(arch=self.arch), value)
 
+    def add_kda_gate_lower_bound(self, value: float) -> None:
+        self.add_float32(Keys.KDA.GATE_LOWER_BOUND.format(arch=self.arch), value)
+
+    def add_attn_res_block_size(self, value: int) -> None:
+        self.add_uint32(Keys.AttnRes.BLOCK_SIZE.format(arch=self.arch), value)
+
+    def add_situ_beta(self, value: float) -> None:
+        self.add_float32(Keys.SiTU.BETA.format(arch=self.arch), value)
+
+    def add_situ_linear_beta(self, value: float) -> None:
+        self.add_float32(Keys.SiTU.LINEAR_BETA.format(arch=self.arch), value)
+
+    def add_mla_use_nope(self, value: bool) -> None:
+        self.add_bool(Keys.MLA.USE_NOPE.format(arch=self.arch), value)
+
+    def add_mla_use_output_gate(self, value: bool) -> None:
+        self.add_bool(Keys.MLA.USE_OUTPUT_GATE.format(arch=self.arch), value)
+
     def add_tokenizer_model(self, model: str) -> None:
         self.add_string(Keys.Tokenizer.MODEL, model)
 

@@ -232,6 +232,20 @@ class Keys:
         HEAD_DIM = "{arch}.kda.head_dim"
         GATE_LOWER_BOUND = "{arch}.kda.gate_lower_bound"
 
+    class AttnRes:
+        # Kimi K3: attention-residual aggregation over blocks of N layers
+        BLOCK_SIZE = "{arch}.attn_res.block_size"
+
+    class SiTU:
+        # Kimi K3: SiTU-GLU activation shape parameters
+        BETA        = "{arch}.situ.beta"
+        LINEAR_BETA = "{arch}.situ.linear_beta"
+
+    class MLA:
+        # Kimi K3: MLA runs without RoPE and gates its own output
+        USE_NOPE        = "{arch}.mla.use_nope"
+        USE_OUTPUT_GATE = "{arch}.mla.use_output_gate"
+
     class WKV:
         HEAD_SIZE = "{arch}.wkv.head_size"
 

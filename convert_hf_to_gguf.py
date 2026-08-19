@@ -20,12 +20,16 @@ from typing import TYPE_CHECKING, Any, Callable, ContextManager, Iterable, Itera
 from itertools import chain
 from transformers import AutoConfig
 
-# BatiAI patch: transformers 5.5+ 호환 (PreTrainedConfig 가 dataclass 라
-# config.json 에 있는 max_position_embeddings 가 attr 로 안 박힘 → rope_utils 가 깨짐)
-# Fallback class attribute 로 우회.
+# BatiAI patch: transformers 5.5+ compatibility. There, PreTrainedConfig is a dataclass,
+# so max_position_embeddings from config.json never lands as an attribute and rope_utils
+# breaks. A fallback class attribute avoids that.
+# The class was renamed (PretrainedConfig -> PreTrainedConfig), so look up both spellings
+# rather than assuming one — the old one still ships in the 4.x line we convert with.
 import transformers.configuration_utils as _bati_config_utils
-if not hasattr(_bati_config_utils.PreTrainedConfig, 'max_position_embeddings'):
-    _bati_config_utils.PreTrainedConfig.max_position_embeddings = 65536
+_bati_pretrained_config = getattr(_bati_config_utils, 'PreTrainedConfig', None) \
+    or getattr(_bati_config_utils, 'PretrainedConfig', None)
+if _bati_pretrained_config is not None and not hasattr(_bati_pretrained_config, 'max_position_embeddings'):
+    _bati_pretrained_config.max_position_embeddings = 65536
 
 import math
 import numpy as np
@@ -6310,6 +6314,162 @@ class KimiLinearModel(TextModel):
 
         yield from super().modify_tensors(data_torch, name, bid)
 
+
+@ModelBase.register("KimiK3ForConditionalGeneration")
+class KimiK3Model(KimiLinearModel):
+    """Kimi K3 — 2.8T MoE built as an extension of the Kimi-Linear architecture.
+
+    Reuses KimiLinearModel wholesale for the vocabulary, the 3:1 KDA/MLA layer split
+    and the MLA absorption split. What K3 adds on top:
+
+      - a vision tower and projector, which we drop (text backbone only for now)
+      - LatentMoE: 896 experts operating in a 3584-wide latent space rather than the
+        7168-wide hidden space, reached through routed_expert_{down,up}_proj
+      - attention residuals: every layer projects into an accumulator that is mixed
+        back in once per attn_res_block_size layers
+      - MXFP4 weights, native since the model was QAT'd from SFT onward
+    """
+    model_arch = gguf.MODEL_ARCH.KIMI_K3
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # experts arrive as (packed, scale) pairs and are staged per layer until all
+        # 896 have been seen; keyed separately from the dense _experts buffer
+        self._mxfp4_experts: dict[int, dict[str, Tensor]] = {}
+
+    def dequant_model(self):
+        # `mxfp4-pack-quantized` has no dequant path in the base class, and it does not
+        # need one: the expert weights are carried into GGUF as MXFP4 and everything the
+        # quantization config ignores (attention, shared experts, dense MLP, lm_head)
+        # is already plain bf16.
+        return
+
+    def get_tensors(self) -> Iterator[tuple[str, Tensor]]:
+        for name, data in super().get_tensors():
+            # text backbone only — the vision tower and projector need mmproj support
+            # that does not exist for this architecture yet
+            if name.startswith(("vision_tower.", "mm_projector.")):
+                continue
+            yield name, data
+
+    def set_gguf_parameters(self):
+        super().set_gguf_parameters()
+        hp = self.hparams
+
+        # LatentMoE — experts live in the latent space, not the hidden space.
+        # expert_count / expert_used_count are already emitted by the base class, which
+        # recognises K3's `num_experts` / `num_experts_per_token` spellings.
+        self.gguf_writer.add_moe_latent_size(hp["routed_expert_hidden_size"])
+
+        # attention residuals
+        self.gguf_writer.add_attn_res_block_size(hp["attn_res_block_size"])
+
+        # SiTU-GLU activation shape
+        self.gguf_writer.add_situ_beta(hp["activation_situ_beta"])
+        self.gguf_writer.add_situ_linear_beta(hp["activation_situ_linear_beta"])
+
+        # MLA runs without RoPE in K3 and gates its own output
+        self.gguf_writer.add_mla_use_nope(hp["mla_use_nope"])
+        self.gguf_writer.add_mla_use_output_gate(hp["mla_use_output_gate"])
+
+        # KDA decay floor
+        self.gguf_writer.add_kda_gate_lower_bound(hp["linear_attn_config"]["gate_lower_bound"])
+
+    def set_vocab(self):
+        # K3 keeps the K2 tiktoken vocabulary, so KimiLinearModel's handling applies —
+        # except for the end-of-sequence id.
+        #
+        # KimiLinearModel deliberately replaces the config's eos with the tokenizer's own
+        # `[EOS]` (163585). For K3 that is the wrong token: both config.json and
+        # generation_config.json specify 163586, which is `<|end_of_msg|>`, the token the
+        # model actually emits to end a turn. Leaving 163585 in place produces a model that
+        # generates past every message boundary instead of stopping.
+        super().set_vocab()
+
+        eos_id = self.hparams.get("eos_token_id")
+        if eos_id is not None:
+            logger.info(f"gguf: restoring K3 eos token id {eos_id} (<|end_of_msg|>)")
+            self.gguf_writer.add_eos_token_id(eos_id)
+
+    # ---- MXFP4 ------------------------------------------------------------
+    #
+    # K3 stores expert weights as compressed-tensors `mxfp4-pack-quantized`, which we
+    # can carry into GGUF without dequantizing. The value encoding already agrees with
+    # ggml (kvalues_mxfp4 is 2x E2M1 and ggml scales by 2^(e-127)/2, cancelling exactly
+    # against E2M1 * 2^(e-127)), and the nibble index convention is identical.
+    #
+    # Only the ordering differs, so the conversion is a pure permutation:
+    #   compressed-tensors  byte j -> values (2j, 2j+1)
+    #   ggml block_mxfp4    byte j -> values (j,  j+16)
+    #
+    # Getting this wrong reorders elements inside each group of 32 without changing the
+    # weight distribution, so it cannot be spotted in statistics. tests/k3/ checks it
+    # against the reference semantics on real tensors.
+
+    @staticmethod
+    def _mxfp4_to_ggml(packed: Tensor, scale: Tensor) -> np.ndarray:
+        """Interleave E8M0 scales with permuted nibbles into ggml block_mxfp4 layout."""
+        assert packed.dtype == torch.uint8 and scale.dtype == torch.uint8
+        *lead, packed_cols = packed.shape
+        nb = packed_cols // 16
+        assert scale.shape[-1] == nb, f"scale blocks {scale.shape[-1]} != {nb}"
+
+        p = packed.reshape(*lead, nb, 16)
+        v = torch.stack((p & 0x0F, (p >> 4) & 0x0F), dim=-1).reshape(*lead, nb, 32)
+        qs = (v[..., :16] | (v[..., 16:] << 4)).to(torch.uint8)
+
+        # block_mxfp4 is { uint8 e; uint8 qs[16]; } — scale byte leads each block
+        blocks = torch.cat((scale.reshape(*lead, nb, 1), qs), dim=-1)
+        return blocks.reshape(*lead, nb * 17).numpy()
+
+    def _stage_mxfp4_expert(self, name: str, data_torch: Tensor, bid: int) -> Iterable[tuple[str, Tensor]]:
+        """Collect one expert tensor; emit the merged 3D tensor once the layer is full."""
+        n_experts = self.hparams["num_experts"]
+        stage = self._mxfp4_experts.setdefault(bid, {})
+        stage[name] = data_torch
+
+        # each expert contributes w1/w2/w3 as (weight_packed, weight_scale)
+        if len(stage) < n_experts * 6:
+            return
+
+        for wid, tname in (("w1", gguf.MODEL_TENSOR.FFN_GATE_EXP),
+                           ("w2", gguf.MODEL_TENSOR.FFN_DOWN_EXP),
+                           ("w3", gguf.MODEL_TENSOR.FFN_UP_EXP)):
+            packed, scales = [], []
+            for xid in range(n_experts):
+                base = f"model.layers.{bid}.block_sparse_moe.experts.{xid}.{wid}"
+                packed.append(stage.pop(f"{base}.weight_packed"))
+                scales.append(stage.pop(f"{base}.weight_scale"))
+            raw = self._mxfp4_to_ggml(torch.stack(packed, dim=0), torch.stack(scales, dim=0))
+            new_name = self.format_tensor_name(tname, bid)
+            logger.info(f"Carried {new_name} as MXFP4, {raw.shape[0]} experts")
+            self.gguf_writer.add_tensor(new_name, raw, raw_dtype=gguf.GGMLQuantizationType.MXFP4)
+
+        assert not stage, f"leftover expert tensors in layer {bid}: {sorted(stage)[:4]}"
+        del self._mxfp4_experts[bid]
+        return
+
+    def modify_tensors(self, data_torch: Tensor, name: str, bid: int | None) -> Iterable[tuple[str, Tensor]]:
+        if name.startswith("language_model."):
+            name = name.removeprefix("language_model.")
+
+        # MXFP4 experts bypass the dense path entirely — they are written straight out
+        if ".block_sparse_moe.experts." in name and name.endswith(("weight_packed", "weight_scale")):
+            assert bid is not None
+            # prepare_tensors() promotes every non-float dtype to float32 before calling us,
+            # so the packed bytes and E8M0 exponents arrive widened. Both are integers in
+            # 0..255, which float32 represents exactly, so narrowing back is lossless — and
+            # it keeps the per-layer staging buffer at 1 byte per value instead of 4.
+            self._stage_mxfp4_expert(name, data_torch.to(torch.uint8), bid)
+            return []
+
+        return super().modify_tensors(data_torch, name, bid)
+
+    def prepare_tensors(self):
+        super().prepare_tensors()
+        if self._mxfp4_experts:
+            leftover = {b: len(v) for b, v in self._mxfp4_experts.items()}
+            raise ValueError(f"Unprocessed MXFP4 experts per layer: {leftover}")
 
 @ModelBase.register("InternLM2ForCausalLM")
 class InternLM2Model(TextModel):
@@ -14113,6 +14273,12 @@ def get_model_architecture(hparams: dict[str, Any], model_type: ModelType) -> st
     # For text conversion we route to a dedicated text-only class.
     # TODO: refactor this later to avoid adding exception here
     if model_type == ModelType.TEXT and arch == "StepVLForConditionalGeneration":
+        return arch
+
+    # Kimi K3 declares KimiLinearForCausalLM in text_config because it extends that
+    # architecture, but it adds LatentMoE, attention residuals and native MXFP4 on top.
+    # Falling through to the sub-config here would silently convert it as Kimi-Linear.
+    if model_type == ModelType.TEXT and arch == "KimiK3ForConditionalGeneration":
         return arch
 
     # if "architectures" is found in the sub-config, use that instead
