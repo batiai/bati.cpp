@@ -211,6 +211,12 @@ struct llama_layer_nextn {
 };
 
 struct llama_layer {
+    // Kimi K3 — attention residuals (learned softmax mixture over block checkpoints)
+    struct ggml_tensor * attn_res_norm = nullptr;
+    struct ggml_tensor * attn_res_proj = nullptr;
+    struct ggml_tensor * ffn_res_norm  = nullptr;
+    struct ggml_tensor * ffn_res_proj  = nullptr;
+
     // normalization
     struct ggml_tensor * attn_norm       = nullptr;
     struct ggml_tensor * attn_norm_b     = nullptr;
@@ -312,6 +318,7 @@ struct llama_layer {
 
     // ff MoE latent proj
     struct ggml_tensor * ffn_latent_down = nullptr;
+    struct ggml_tensor * ffn_latent_norm = nullptr;  // kimi k3 (latent_moe_use_norm)
     struct ggml_tensor * ffn_latent_up   = nullptr;
 
     // ff shared expert (shexp)
@@ -551,6 +558,10 @@ struct llama_model {
 
     struct ggml_tensor * output_norm     = nullptr;
     struct ggml_tensor * output_norm_b   = nullptr;
+
+    // Kimi K3 — final attention-residual mixture, applied before output_norm
+    struct ggml_tensor * output_attn_res_norm = nullptr;
+    struct ggml_tensor * output_attn_res_proj = nullptr;
     struct ggml_tensor * output          = nullptr;
     struct ggml_tensor * output_b        = nullptr;
     struct ggml_tensor * output_hc_base  = nullptr;

@@ -152,6 +152,14 @@ struct llama_hparams {
     // for Kimi Linear KDA
     uint32_t n_embd_head_kda = 0;
 
+    // Kimi K3
+    uint32_t attn_res_block_size = 0;     // attention-residual checkpoint interval (0 = disabled)
+    float    situ_beta           = 0.0f;  // SiTU-GLU shape parameters
+    float    situ_linear_beta    = 0.0f;
+    float    kda_gate_lower_bound = 0.0f; // KDA decay floor
+    bool     mla_use_nope        = false; // MLA without RoPE
+    bool     mla_use_output_gate = false;
+
     // for hybrid state space models
     std::array<bool, LLAMA_MAX_LAYERS> recurrent_layer_arr;
 
