@@ -6453,6 +6453,14 @@ class KimiK3Model(KimiLinearModel):
         if name.startswith("language_model."):
             name = name.removeprefix("language_model.")
 
+        # KimiLinearModel folds the sign into A by storing -exp(A_log), because Kimi-Linear
+        # computes `g = -e^A * softplus(z)`. K3 changed the formulation to
+        # `g = g_min * sigmoid(e^A * z)` with g_min = gate_lower_bound (negative), so A stays
+        # positive and the sign lives in g_min. Applying the old transform here would flip the
+        # sign twice. Carry A_log through untouched and let the graph take exp().
+        if name.endswith(".A_log"):
+            return [(self.map_tensor_name(name), data_torch)]
+
         # MXFP4 experts bypass the dense path entirely — they are written straight out
         if ".block_sparse_moe.experts." in name and name.endswith(("weight_packed", "weight_scale")):
             assert bid is not None

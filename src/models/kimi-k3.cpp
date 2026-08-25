@@ -34,8 +34,14 @@ ggml_tensor * llm_build_kimi_k3::build_attn_res(
     }
     cand.push_back(prefix_sum);
 
-    // proj is Linear(n_embd, 1) so it arrives as [n_embd, 1]; flatten before combining
-    ggml_tensor * score_w = ggml_mul(ctx0, norm_w, ggml_reshape_1d(ctx0, proj_w, proj_w->ne[0]));
+    // proj is Linear(n_embd, 1) so it arrives as [n_embd, 1]; flatten before combining.
+    // The norm weight is stored F32 while the projection keeps the model's weight type, and
+    // ggml has no mixed-type elementwise multiply — cast before combining them.
+    ggml_tensor * proj_1d = ggml_reshape_1d(ctx0, proj_w, proj_w->ne[0]);
+    if (proj_1d->type != norm_w->type) {
+        proj_1d = ggml_cast(ctx0, proj_1d, norm_w->type);
+    }
+    ggml_tensor * score_w = ggml_mul(ctx0, norm_w, proj_1d);
     cb(score_w, "attn_res_score_w", il);
 
     // per-candidate score: sum over the embedding axis of (rms_norm(c) * score_w)
@@ -175,18 +181,23 @@ llm_build_kimi_k3::llm_build_kimi_k3(const llama_model & model, const llm_graph_
             ggml_tensor * Kcur = causal_conv1d(gf, ctx0, conv_states_all, conv_state_all, 1, cur, layer.wk, layer.ssm_k_conv, d_conv, head_dim, n_head, n_seq_tokens, n_seqs, n_tokens, kv_head);
             ggml_tensor * Vcur = causal_conv1d(gf, ctx0, conv_states_all, conv_state_all, 2, cur, layer.wv, layer.ssm_v_conv, d_conv, head_dim, n_head, n_seq_tokens, n_seqs, n_tokens, kv_head);
 
-            // g1 = -exp(A_log) * softplus(f_b(f_a(x)) + dt_bias)
+            // K3 decay: g = g_min * sigmoid(exp(A) * (f_b(f_a(x)) + dt_bias))
+            //
+            // Kimi-Linear used g = -exp(A) * softplus(z). Both the tech report (Fig. 3) and the
+            // FlashKDA gold reference give K3 the sigmoid form with a lower bound instead, and
+            // the sign now lives in g_min rather than in A — which is why convert leaves A_log
+            // unnegated for this architecture.
             ggml_tensor * f_a = ggml_mul_mat(ctx0, layer.ssm_f_a, cur);
             ggml_tensor * g1 = ggml_mul_mat(ctx0, layer.ssm_f_b, f_a);
             cb(g1, "g1 f_b(f_a(cur))", il);
             g1 = ggml_add(ctx0, g1, layer.ssm_dt_b);
-            g1 = ggml_softplus(ctx0, g1);
             g1 = ggml_reshape_3d(ctx0, g1, head_dim, n_head, n_tokens);
 
-            // A_log shape is [1, n_head] or [1, n_head, 1, 1], need to broadcast to [head_dim, n_head, n_tokens]. No need to -exp(a_log) because it was done in convert_hf_to_gguf.py
-            // Reshape to [1, n_head, 1] for broadcasting with g1 [head_dim, n_head, n_tokens]
-            ggml_tensor * A = ggml_reshape_3d(ctx0, layer.ssm_a, 1, n_head, 1);
+            // A is channel-wise here: [head_dim] broadcast across heads, not [n_head] across channels
+            ggml_tensor * A = ggml_exp(ctx0, ggml_reshape_3d(ctx0, layer.ssm_a, head_dim, 1, 1));
             g1 = ggml_mul(ctx0, g1, A);
+            g1 = ggml_sigmoid(ctx0, g1);
+            g1 = ggml_scale(ctx0, g1, hparams.kda_gate_lower_bound);
             cb(g1, "kda_g1", il);
 
             g1 = ggml_reshape_4d(ctx0, g1, head_dim, n_head, n_seq_tokens, n_seqs);
@@ -226,11 +237,11 @@ llm_build_kimi_k3::llm_build_kimi_k3(const llama_model & model, const llm_graph_
                                               ggml_view_1d(ctx0, ssm_states_all, hparams.n_embd_s() * n_seqs,
                                                            kv_head * hparams.n_embd_s() * ggml_element_size(ssm_states_all))));
 
-            // Output gating g2 = g_b(g_a(x))
+            // Output gate. K3 sets use_full_rank_gate, so this is a single projection where
+            // Kimi-Linear used a low-rank g_a/g_b pair.
             ggml_tensor * cur_2d = ggml_reshape_2d(ctx0, cur, cur->ne[0], n_seq_tokens * n_seqs);
-            ggml_tensor * g_a = ggml_mul_mat(ctx0, layer.ssm_g_a, cur_2d);
-            ggml_tensor * g2 = ggml_mul_mat(ctx0, layer.ssm_g_b, g_a);
-            cb(g2, "g2 g_b(g_a(cur_2d))", il);
+            ggml_tensor * g2 = ggml_mul_mat(ctx0, layer.wqkv_gate, cur_2d);
+            cb(g2, "kda_gate", il);
             g2 = ggml_reshape_3d(ctx0, g2, head_dim, n_head, n_seq_tokens * n_seqs);
 
             // Apply o_norm with sigmoid gating
@@ -253,7 +264,16 @@ llm_build_kimi_k3::llm_build_kimi_k3(const llama_model & model, const llm_graph_
             // Step 1: Q projection and reshape
             // vLLM Kimi: q = q_proj(hidden_states), then view as [n_tokens, n_head, qk_head_dim]
             // Note: Kimi MLA does NOT use RoPE (rotary_emb=None in vLLM)
-            ggml_tensor * Qcur = ggml_mul_mat(ctx0, layer.wq, cur);
+            // K3 compresses Q through a LoRA pair (q_lora_rank = 1536); Kimi-Linear's config
+            // left it uncompressed, so this branch has to follow whichever tensors exist.
+            ggml_tensor * Qcur = nullptr;
+            if (layer.wq_a) {
+                ggml_tensor * q_a = ggml_mul_mat(ctx0, layer.wq_a, cur);
+                q_a = build_norm(q_a, layer.attn_q_a_norm, nullptr, LLM_NORM_RMS, il);
+                Qcur = ggml_mul_mat(ctx0, layer.wq_b, q_a);
+            } else {
+                Qcur = ggml_mul_mat(ctx0, layer.wq, cur);
+            }
 
             // Step 2: KV compression
             // kv_cmpr_pe = kv_a_proj_with_mqa(hidden_states) -> [kv_lora_rank + qk_rope_head_dim, n_tokens]
