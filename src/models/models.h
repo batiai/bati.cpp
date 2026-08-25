@@ -20,6 +20,14 @@ struct llm_build_mamba_base : public llm_graph_context {
 
 };
 
+// Shared by the Kimi-Linear and Kimi K3 graphs: causal depthwise conv over Q/K/V with the
+// recurrent conv state. qkv selects which of the three states to advance (0=Q, 1=K, 2=V).
+ggml_tensor * causal_conv1d(ggml_cgraph * gf, ggml_context * ctx0, ggml_tensor * conv_states_all,
+                            ggml_tensor * conv_state_all, int64_t qkv, ggml_tensor * x,
+                            ggml_tensor * proj_w, ggml_tensor * conv_w, int64_t d_conv,
+                            int64_t head_dim, int64_t n_head, int64_t n_seq_tokens,
+                            int64_t n_seqs, int64_t n_tokens, int64_t kv_head);
+
 struct llm_build_delta_net_base : public llm_graph_context {
     llm_build_delta_net_base(const llm_graph_params & params);
 
@@ -388,6 +396,38 @@ struct llm_build_kimi_linear : public llm_build_delta_net_base {
                 ggml_tensor * causal_mask,
                 ggml_tensor * identity,
                 ggml_tensor * diag_mask,
+                        int   il);
+
+    const llama_model & model;
+};
+
+// Kimi K3 extends the Kimi-Linear architecture: same 3:1 KDA/MLA split and MLA absorption,
+// plus LatentMoE, attention residuals and a SiTU-GLU activation. It derives from the delta-net
+// base rather than from llm_build_kimi_linear because that class builds its graph in its own
+// constructor — inheriting it would emit the wrong graph before we ever got control.
+struct llm_build_kimi_k3 : public llm_build_delta_net_base {
+    llm_build_kimi_k3(const llama_model & model, const llm_graph_params & params);
+
+    // Kimi K3 attention residuals.
+    //
+    // Despite the name this is not an additive residual: each call mixes the running
+    // accumulator with every block checkpoint collected so far, weighting them with a
+    // learned softmax. See docs/20260824-k3-attnres-semantics.md — implementing it as
+    // an addition loads and runs fine but produces quietly different output.
+    ggml_tensor * build_attn_res(
+                ggml_tensor * prefix_sum,
+      const std::vector<ggml_tensor *> & block_residual,
+                ggml_tensor * norm_w,
+                ggml_tensor * proj_w,
+                        int   il);
+
+    // SiTU-GLU: beta*tanh(gate/beta)*sigmoid(gate) * linear_beta*tanh(up/linear_beta).
+    // Note the second clip — plain GLU leaves `up` untouched, so LLM_FFN_SILU is wrong here.
+    ggml_tensor * build_situ_ffn(
+                ggml_tensor * cur,
+                ggml_tensor * up_w,
+                ggml_tensor * gate_w,
+                ggml_tensor * down_w,
                         int   il);
 
     const llama_model & model;
