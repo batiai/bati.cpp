@@ -1,4 +1,5 @@
 #include "models.h"
+#include <cstdio>
 
 #include "llama-memory-recurrent.h"
 
@@ -19,7 +20,10 @@ ggml_tensor * llm_build_kimi_k3::build_attn_res(
   const std::vector<ggml_tensor *> & block_residual,
             ggml_tensor * norm_w,
             ggml_tensor * proj_w,
-                    int   il) {
+                    int   il,
+         const char * tag) {
+    char nm[64];
+    #define K3_CB(t, suffix) do { snprintf(nm, sizeof(nm), "%s_%s", tag, suffix); cb((t), nm, il); } while (0)
     // Nothing collected yet — the reference skips the mixture entirely.
     if (block_residual.empty()) {
         return prefix_sum;
@@ -42,19 +46,24 @@ ggml_tensor * llm_build_kimi_k3::build_attn_res(
         proj_1d = ggml_cast(ctx0, proj_1d, norm_w->type);
     }
     ggml_tensor * score_w = ggml_mul(ctx0, norm_w, proj_1d);
-    cb(score_w, "attn_res_score_w", il);
+    K3_CB(score_w, "score_w");
 
     // per-candidate score: sum over the embedding axis of (rms_norm(c) * score_w)
     ggml_tensor * scores = nullptr;
     for (int64_t i = 0; i < n_cand; ++i) {
+        char idx[24];
+        snprintf(idx, sizeof(idx), "cand%d", (int) i);
+        K3_CB(cand[i], idx);
         ggml_tensor * k = ggml_rms_norm(ctx0, cand[i], hparams.f_norm_rms_eps);
+        snprintf(idx, sizeof(idx), "k%d", (int) i);
+        K3_CB(k, idx);
         ggml_tensor * s = ggml_sum_rows(ctx0, ggml_mul(ctx0, k, score_w));   // [1, n_tokens]
         scores = (scores == nullptr) ? s : ggml_concat(ctx0, scores, s, 0);  // [i+1, n_tokens]
     }
-    cb(scores, "attn_res_scores", il);
+    K3_CB(scores, "scores");
 
     ggml_tensor * probs = ggml_soft_max(ctx0, scores);                       // over candidates
-    cb(probs, "attn_res_probs", il);
+    K3_CB(probs, "probs");
 
     // weighted mean over the raw candidates
     ggml_tensor * out = nullptr;
@@ -63,7 +72,8 @@ ggml_tensor * llm_build_kimi_k3::build_attn_res(
         ggml_tensor * term = ggml_mul(ctx0, cand[i], w);                     // broadcasts over n_embd
         out = (out == nullptr) ? term : ggml_add(ctx0, out, term);
     }
-    cb(out, "attn_res_out", il);
+    K3_CB(out, "out");
+    #undef K3_CB
 
     return out;
 }
@@ -153,7 +163,7 @@ llm_build_kimi_k3::llm_build_kimi_k3(const llama_model & model, const llm_graph_
 
         if (res_block > 0) {
             hidden = build_attn_res(prefix_sum, block_residual,
-                                    layer.attn_res_norm, layer.attn_res_proj, il);
+                                    layer.attn_res_norm, layer.attn_res_proj, il, "ares_attn");
 
             if ((uint32_t) il % res_block == 0) {
                 block_residual.push_back(prefix_sum);
@@ -387,7 +397,7 @@ llm_build_kimi_k3::llm_build_kimi_k3(const llama_model & model, const llm_graph_
         ggml_tensor * ffn_inp = prefix_sum;
         if (res_block > 0) {
             ffn_inp = build_attn_res(prefix_sum, block_residual,
-                                     layer.ffn_res_norm, layer.ffn_res_proj, il);
+                                     layer.ffn_res_norm, layer.ffn_res_proj, il, "ares_ffn");
         }
         cb(ffn_inp, "ffn_inp", il);
 
@@ -459,7 +469,7 @@ llm_build_kimi_k3::llm_build_kimi_k3(const llama_model & model, const llm_graph_
     // One last mixture over every checkpoint, before the final norm
     if (res_block > 0) {
         cur = build_attn_res(cur, block_residual,
-                             model.output_attn_res_norm, model.output_attn_res_proj, -1);
+                             model.output_attn_res_norm, model.output_attn_res_proj, -1, "ares_out");
     }
 
     // Final Norm

@@ -419,7 +419,8 @@ struct llm_build_kimi_k3 : public llm_build_delta_net_base {
       const std::vector<ggml_tensor *> & block_residual,
                 ggml_tensor * norm_w,
                 ggml_tensor * proj_w,
-                        int   il);
+                        int   il,
+             const char * tag);
 
     // SiTU-GLU: beta*tanh(gate/beta)*sigmoid(gate) * linear_beta*tanh(up/linear_beta).
     // Note the second clip — plain GLU leaves `up` untouched, so LLM_FFN_SILU is wrong here.
