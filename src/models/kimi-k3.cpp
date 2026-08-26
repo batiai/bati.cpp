@@ -90,6 +90,8 @@ ggml_tensor * llm_build_kimi_k3::build_situ_ffn(
 
     ggml_tensor * gate = ggml_mul_mat(ctx0, gate_w, cur);
     ggml_tensor * up   = ggml_mul_mat(ctx0, up_w,   cur);
+    cb(gate, "situ_in_gate", il);
+    cb(up,   "situ_in_up",   il);
 
     // beta * tanh(gate / beta) * sigmoid(gate)
     ggml_tensor * t = ggml_tanh(ctx0, ggml_scale(ctx0, gate, 1.0f / beta));
@@ -102,6 +104,7 @@ ggml_tensor * llm_build_kimi_k3::build_situ_ffn(
     }
 
     ggml_tensor * out = ggml_mul(ctx0, a, up);
+    cb(out, "situ_out", il);
     return ggml_mul_mat(ctx0, down_w, out);
 }
 llm_build_kimi_k3::llm_build_kimi_k3(const llama_model & model, const llm_graph_params & params) :
@@ -201,6 +204,7 @@ llm_build_kimi_k3::llm_build_kimi_k3(const llama_model & model, const llm_graph_
             ggml_tensor * g1 = ggml_mul_mat(ctx0, layer.ssm_f_b, f_a);
             cb(g1, "g1 f_b(f_a(cur))", il);
             g1 = ggml_add(ctx0, g1, layer.ssm_dt_b);
+            cb(g1, "kda_z", il);
             g1 = ggml_reshape_3d(ctx0, g1, head_dim, n_head, n_tokens);
 
             // A is channel-wise here: [head_dim] broadcast across heads, not [n_head] across channels
